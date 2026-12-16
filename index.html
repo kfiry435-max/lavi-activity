@@ -1459,6 +1459,20 @@ let _voices=[];
 let _googleApiKey='';
 let _audioCache={};
 let _currentAudio=null;
+let _lastEngine='none';
+
+/* Pronunciation fixes: word as written -> spelling with niqqud the voice reads correctly.
+   Add a line for every word Lavi's app mispronounces. */
+const PRONOUNCE={
+  // 'כלבה':'כַּלְבָּה',
+};
+function _fixPronunciation(t){
+  let out=t;
+  for(const [w,fix] of Object.entries(PRONOUNCE)){
+    out=out.replace(new RegExp('(^|[^\\u0590-\\u05FF])'+w+'(?=$|[^\\u0590-\\u05FF])','g'),'$1'+fix);
+  }
+  return out;
+}
 
 function _loadVoices(){
   _voices=window.speechSynthesis?window.speechSynthesis.getVoices():[];
@@ -1495,7 +1509,7 @@ function setVoiceQuality(q){
 
 async function _googleTTS(text){
   if(!_googleApiKey) return null;
-  const clean=_cleanText(text);
+  const clean=_fixPronunciation(_cleanText(text));
   if(!clean) return null;
   
   // Detect language - if mostly English chars, use English voice
@@ -1603,16 +1617,39 @@ async function sayIt(text){
   if(myCallId!==_sayCallId) return;
 
   if(url){
-    const audio=new Audio(url);
+    // Reuse one audio element that was unlocked on the first tap (iOS blocks
+    // new Audio().play() once the network call has taken the tap's "permission")
+    const audio=_getPlayer();
+    audio.src=url;
     _currentAudio=audio;
     audio.onended=()=>{ if(_currentAudio===audio) _currentAudio=null; };
-    audio.play().catch(()=>{
+    audio.play().then(()=>{ _lastEngine='google'; }).catch(err=>{
+      _lastEngine='device ('+((err&&err.name)||'play blocked')+')';
       if(myCallId===_sayCallId) _webSpeech(text);
     });
   } else {
+    if(!_lastEngine.startsWith('device')) _lastEngine='device ('+(_googleApiKey?'Google error':'no API key')+')';
     _webSpeech(text);
   }
 }
+
+/* One shared, iOS-unlocked audio player */
+let _player=null;
+function _getPlayer(){
+  if(!_player){ _player=new Audio(); _player.preload='auto'; _player.setAttribute('playsinline',''); }
+  return _player;
+}
+const _SILENT='data:audio/wav;base64,UklGRkQDAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YSADAACAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgA==';
+let _unlocked=false;
+function _unlockAudio(){
+  if(_unlocked) return; _unlocked=true;
+  try{
+    const a=_getPlayer(); a.src=_SILENT;
+    const p=a.play(); if(p&&p.catch) p.catch(()=>{ _unlocked=false; });
+  }catch(e){ _unlocked=false; }
+  try{ if(window.speechSynthesis){ const u=new SpeechSynthesisUtterance(' '); u.volume=0; window.speechSynthesis.speak(u);} }catch(e){}
+}
+['touchstart','pointerdown','click'].forEach(ev=>document.addEventListener(ev,_unlockAudio,{capture:true,passive:true}));
 
 /* ── API KEY SETUP UI ── */
 function _showApiSetup(){
@@ -1628,6 +1665,7 @@ function _showApiSetup(){
       <div style="font-size:36px;text-align:center;margin-bottom:12px">🔊</div>
       <div style="font-family:'Fredoka One',cursive;font-size:22px;text-align:center;margin-bottom:8px">הגדרת קול Google</div>
 
+      <div style="font-size:12px;text-align:center;margin-bottom:6px;color:${_lastEngine==='google'?'#06A060':'#E06A1A'}">הקול האחרון: ${_lastEngine==='google'?'Google ✅':(_lastEngine==='none'?'עוד לא הושמע':'קול המכשיר ⚠️ '+_lastEngine)}</div>
       <div style="font-size:13px;color:#888;font-weight:700;margin:14px 0 6px">איכות קול:</div>
       <div style="display:flex;gap:8px;margin-bottom:14px">
         <button id="vqChirp" onclick="_selectVoice('chirp')" style="flex:1;padding:12px 8px;border-radius:14px;border:2px solid ${currentQ==='chirp'?'#06D6A0':'#eee'};background:${currentQ==='chirp'?'#E8FBF4':'#fff'};font-family:'Fredoka One',cursive;font-size:15px;color:${currentQ==='chirp'?'#06A060':'#666'};cursor:pointer;line-height:1.2">
